@@ -60,6 +60,7 @@ nav:
   - "Philosophy": philosophy.md
   - "Installation": installation.md
   - "Architecture": architecture.md
+  - "State Machines": state-machines.md
   - "Specifications": specifications.md
   - "User Guide": user-guide.md
   - "Blueprint": blueprint.md
