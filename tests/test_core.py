@@ -447,7 +447,6 @@ class TestSecurityRemediations(unittest.TestCase):
 class TestStatesAndClassification(unittest.TestCase):
     def test_state_enums_and_string_subclassing(self):
         from core.states import (
-            AudioCaptureState,
             FindingCategory,
             OverlayViewState,
             PipelineMode,
@@ -470,7 +469,6 @@ class TestStatesAndClassification(unittest.TestCase):
         self.assertEqual(OverlayViewState.EXPANDED, "expanded")
         self.assertEqual(OverlayViewState.COLLAPSED, "collapsed")
 
-        self.assertEqual(AudioCaptureState.STREAMING, "streaming")
         self.assertEqual(VADState.IDLE_SILENCE, "idle_silence")
 
     def test_classify_debate_finding(self):

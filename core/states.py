@@ -79,15 +79,6 @@ class FindingCategory(StrEnum):
     NOTE = "NOTE"
 
 
-class AudioCaptureState(StrEnum):
-    """Lifecycle states of the PortAudio hardware input stream."""
-
-    STOPPED = "stopped"
-    INITIALIZING = "initializing"
-    STREAMING = "streaming"
-    FALLBACK_STREAMING = "fallback_streaming"
-
-
 class OverlayViewState(StrEnum):
     """Visual presentation state of the desktop HUD overlay window."""
 

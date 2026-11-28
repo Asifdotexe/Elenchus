@@ -63,7 +63,8 @@ class DynamicVAD:
         # pre-roll buffer ensures Whisper receives the complete utterance.
         self.rolling_preroll_chunks: list[np.ndarray] = []
         chunk_duration_seconds = config.chunk_ms / 1000.0
-        self.max_preroll_chunk_count = max(1, int(0.3 / chunk_duration_seconds))
+        # Use round() before int() to guard against IEEE 754 float precision truncation (e.g. 0.3 / 0.1 = 2.9999999999999996)
+        self.max_preroll_chunk_count = max(1, int(round(0.3 / chunk_duration_seconds)))
 
         # Active speech accumulation buffer and duration accumulators
         self.active_speech_chunks: list[np.ndarray] = []
@@ -196,7 +197,6 @@ class DynamicVAD:
                 self.state = VADState.PAUSED_SILENCE
                 self.active_speech_chunks.append(chunk)
                 self.consecutive_silence_duration_seconds += chunk_duration_seconds
-                self.accumulated_speech_duration_seconds += chunk_duration_seconds
 
                 # Check if silence timeout has been exceeded
                 if self.consecutive_silence_duration_seconds >= self.silence_timeout_seconds:
