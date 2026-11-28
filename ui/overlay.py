@@ -1,4 +1,22 @@
-"""PyQt6 Heads-Up Display (HUD) overlay for Elenchus (ἔλεγχος)."""
+"""PyQt6 Heads-Up Display (HUD) overlay for Elenchus (ἔλεγχος).
+
+Developer Architectural Note:
+Designing a real-time debate HUD requires balancing two opposing forces:
+1. Information Density: Surfacing complex dialectical flaws, counter-arguments, and audio
+   telemetry within a 420x280px footprint.
+2. Cognitive Non-Intrusiveness: In a live debate, panel, or Discord discussion, the speaker
+   cannot afford distracting UI flashes, garish neon colors, or modal dialogs.
+
+Aesthetic & Functional Decisions:
+- Hyperstudio Obsidian Palette: Deep obsidian (`#101010`) and carbon (`#080808`) surfaces with
+  crisp 1px graphite (`#212121`) hairline borders. Elevation is achieved purely through contrast
+  steps without heavy drop-shadows.
+- PlainText Security Boundary: Transcripts originated from an untrusted opponent or microphone
+  must NEVER execute HTML/rich text formatting. Every QLabel enforces `Qt.TextFormat.PlainText`.
+- Window Stays On Top: The overlay is flagged with `Qt.WindowType.FramelessWindowHint` and
+  `Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool` so it hovers gracefully above browser
+  windows, Discord, or slide decks without stealing keyboard focus or appearing in the OS taskbar.
+"""
 
 import os
 import sys
@@ -17,6 +35,13 @@ from PyQt6.QtWidgets import (
 
 from config import Config
 from core.pipeline import PipelineWorker
+from core.states import (
+    FindingCategory,
+    OverlayViewState,
+    PipelineMode,
+    StatusLevel,
+    classify_debate_finding,
+)
 from ui.icons import get_icon, get_pixmap
 from ui.waveform import MonochartMeter
 
@@ -34,12 +59,36 @@ class ElenchusOverlay(QWidget):
         self.config = config
         self.pipeline = pipeline
         self.drag_position = QPoint()
-        self.is_collapsed = False
-        self.manual_mode = config.manual_mode
+
+        # Explicit view state (EXPANDED vs COLLAPSED)
+        self.view_state: OverlayViewState = OverlayViewState.EXPANDED
+
+        # Explicit mode synchronization
+        self.current_pipeline_mode: PipelineMode = (
+            PipelineMode.MANUAL if config.manual_mode else PipelineMode.AUTO_VAD
+        )
 
         self._setup_window_properties()
         self._build_ui()
         self._connect_signals()
+
+    @property
+    def is_collapsed(self) -> bool:
+        """Backwards-compatible boolean indicator for collapse state."""
+        return self.view_state == OverlayViewState.COLLAPSED
+
+    @is_collapsed.setter
+    def is_collapsed(self, value: bool) -> None:
+        self.view_state = OverlayViewState.COLLAPSED if value else OverlayViewState.EXPANDED
+
+    @property
+    def manual_mode(self) -> bool:
+        """Backwards-compatible boolean indicator for manual mode."""
+        return self.current_pipeline_mode == PipelineMode.MANUAL
+
+    @manual_mode.setter
+    def manual_mode(self, value: bool) -> None:
+        self.current_pipeline_mode = PipelineMode.MANUAL if value else PipelineMode.AUTO_VAD
 
     def _setup_window_properties(self) -> None:
         """Configure frameless, always-on-top, translucent window flags."""
@@ -175,7 +224,10 @@ class ElenchusOverlay(QWidget):
         action_bar_layout.addWidget(self.action_btn, 1)
 
         # Mode toggle pill (Manual Mode / Auto Mode)
-        self.mode_btn = QPushButton("Manual Mode" if self.manual_mode else "Auto Mode")
+        initial_mode_text = (
+            "Manual Mode" if self.current_pipeline_mode == PipelineMode.MANUAL else "Auto Mode"
+        )
+        self.mode_btn = QPushButton(initial_mode_text)
         self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_btn.setToolTip("Toggle Manual Push-to-Listen vs Continuous Auto VAD")
         self.mode_btn.setStyleSheet("""
@@ -372,7 +424,7 @@ class ElenchusOverlay(QWidget):
 
     def _on_action_button_clicked(self) -> None:
         """Handle Listen / Stop action button click."""
-        if not self.manual_mode:
+        if self.current_pipeline_mode != PipelineMode.MANUAL:
             self._toggle_mode()
         self.pipeline.toggle_manual_capture()
 
@@ -388,11 +440,17 @@ class ElenchusOverlay(QWidget):
 
     def _toggle_mode(self) -> None:
         """Toggle between Manual button mode and Auto VAD silence-cut mode."""
-        self.manual_mode = not self.manual_mode
-        self.mode_btn.setText("Manual Mode" if self.manual_mode else "Auto Mode")
-        self.pipeline.set_mode(self.manual_mode)
+        if self.current_pipeline_mode == PipelineMode.MANUAL:
+            self.current_pipeline_mode = PipelineMode.AUTO_VAD
+        else:
+            self.current_pipeline_mode = PipelineMode.MANUAL
 
-        if not self.manual_mode:
+        self.mode_btn.setText(
+            "Manual Mode" if self.current_pipeline_mode == PipelineMode.MANUAL else "Auto Mode"
+        )
+        self.pipeline.set_mode(self.current_pipeline_mode == PipelineMode.MANUAL)
+
+        if self.current_pipeline_mode == PipelineMode.AUTO_VAD:
             self.action_btn.setText("  Auto detecting speech")
             self.action_btn.setIcon(get_icon("activity", color="#98ff38", size=13))
             self.action_btn.setIconSize(QSize(13, 13))
@@ -413,18 +471,18 @@ class ElenchusOverlay(QWidget):
         else:
             self._apply_idle_button_style()
 
-    def _on_status_changed(self, text: str, level: str) -> None:
-        """Update status label and dot color.
+    def _on_status_changed(self, status_text: str, status_level: str) -> None:
+        """Update status label and LED dot color according to explicit StatusLevel.
 
-        :param text: Status description string.
-        :param level: Status level indicator ('ok', 'busy', or 'error').
+        :param status_text: Status description string.
+        :param status_level: Status level indicator ('ok', 'busy', or 'error').
         """
-        self.status_label.setText(text)
-        if level == "ok":
+        self.status_label.setText(status_text)
+        if status_level == StatusLevel.OK:
             self.status_dot.setStyleSheet("color: #98ff38; font-size: 8px;")
-        elif level == "busy":
+        elif status_level == StatusLevel.BUSY:
             self.status_dot.setStyleSheet("color: #d97706; font-size: 8px;")
-        elif level == "error":
+        elif status_level == StatusLevel.ERROR:
             self.status_dot.setStyleSheet("color: #ef4444; font-size: 8px;")
 
     def _on_audio_level(self, rms: float, is_speaking: bool) -> None:
@@ -442,20 +500,27 @@ class ElenchusOverlay(QWidget):
         """
         self.transcript_label.setText(f'"{text}"')
 
-    def _on_rebuttal_received(self, flaw: str, counter: str, latency: float) -> None:
+    def _on_rebuttal_received(
+        self, flaw_label: str, counter_rebuttal: str, total_latency_seconds: float
+    ) -> None:
         """Display extracted flaw, counter rebuttal, and latency with dynamic styling.
 
-        :param flaw: Detected logical flaw or category label.
-        :param counter: Generated counter-argument or explanatory note.
-        :param latency: End-to-end processing latency in seconds.
+        Developer Decision Note:
+        I decoupled finding classification from inline string matching using `classify_debate_finding`.
+        If an utterance lacks a premise or conclusion (e.g. casual conversational filler),
+        we style it as a muted "NOTE" rather than an alarming red fallacy.
+
+        :param flaw_label: Detected logical flaw or category label.
+        :param counter_rebuttal: Generated counter-argument or explanatory note.
+        :param total_latency_seconds: End-to-end processing latency in seconds.
         """
-        self.flaw_label.setText(flaw)
-        self.counter_label.setText(counter)
-        self.latency_label.setText(f"{latency:.1f}s latency")
+        self.flaw_label.setText(flaw_label)
+        self.counter_label.setText(counter_rebuttal)
+        self.latency_label.setText(f"{total_latency_seconds:.1f}s latency")
 
-        is_non_argument = flaw.lower().startswith("none") or "incomplete" in flaw.lower()
+        finding_category = classify_debate_finding(flaw_label)
 
-        if is_non_argument:
+        if finding_category == FindingCategory.NOTE:
             self.flaw_tag.setText("NOTE")
             self.flaw_tag.setStyleSheet("""
                 background-color: rgba(255, 255, 255, 0.06);
@@ -491,13 +556,23 @@ class ElenchusOverlay(QWidget):
             )
 
     def _toggle_collapse(self) -> None:
-        """Collapse or expand HUD content."""
-        self.is_collapsed = not self.is_collapsed
-        self.content_widget.setVisible(not self.is_collapsed)
-        self.action_bar.setVisible(not self.is_collapsed)
-        self.audio_meter.setVisible(not self.is_collapsed)
+        """Collapse or expand HUD content with state tracking and size recalculation."""
+        if self.view_state == OverlayViewState.EXPANDED:
+            self.view_state = OverlayViewState.COLLAPSED
+        else:
+            self.view_state = OverlayViewState.EXPANDED
+
+        should_hide_content = self.view_state == OverlayViewState.COLLAPSED
+
+        self.content_widget.setVisible(not should_hide_content)
+        self.action_bar.setVisible(not should_hide_content)
+        self.audio_meter.setVisible(not should_hide_content)
         self.collapse_btn.setIcon(
-            get_icon("activity" if self.is_collapsed else "minus", color="#9c9c9c", size=12)
+            get_icon(
+                "activity" if should_hide_content else "minus",
+                color="#9c9c9c",
+                size=12,
+            )
         )
         self.card_layout.activate()
         self.outer_layout.activate()

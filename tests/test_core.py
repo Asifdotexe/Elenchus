@@ -34,6 +34,10 @@ class TestVAD(unittest.TestCase):
         self.assertGreater(rms, 0.05)
 
     def test_vad_speech_segment_detection(self):
+        from core.states import VADState
+
+        self.assertEqual(self.vad.state, VADState.IDLE_SILENCE)
+
         # 1600 samples = 100ms
         speech_chunk = np.ones(1600, dtype=np.float32) * 0.05
         silence_chunk = np.zeros(1600, dtype=np.float32)
@@ -43,16 +47,49 @@ class TestVAD(unittest.TestCase):
             seg, rms, is_speaking = self.vad.process_chunk(speech_chunk)
             self.assertIsNone(seg)
             self.assertTrue(is_speaking)
+            self.assertEqual(self.vad.state, VADState.ACTIVE_SPEECH)
 
-        # Feed 4 silence chunks (400ms silence > 300ms threshold)
+        # Feed 1 silence chunk -> should enter PAUSED_SILENCE
+        seg, rms, is_speaking = self.vad.process_chunk(silence_chunk)
+        self.assertIsNone(seg)
+        self.assertTrue(is_speaking)
+        self.assertEqual(self.vad.state, VADState.PAUSED_SILENCE)
+
+        # Feed 3 more silence chunks (total 400ms silence > 300ms threshold)
         completed = None
-        for _ in range(4):
+        for _ in range(3):
             seg, rms, is_speaking = self.vad.process_chunk(silence_chunk)
             if seg is not None:
                 completed = seg
 
         self.assertIsNotNone(completed)
         self.assertGreaterEqual(len(completed), 1600 * 3)
+        self.assertEqual(self.vad.state, VADState.IDLE_SILENCE)
+
+    def test_vad_forced_flush_max_duration(self):
+        from core.states import VADState
+
+        cfg = Config(
+            sample_rate=16000,
+            chunk_ms=100,
+            vad_rms_threshold=0.02,
+            vad_silence_duration_s=0.5,
+            vad_min_speech_duration_s=0.2,
+            vad_max_speech_duration_s=0.4,  # 400ms ceiling
+        )
+        vad = DynamicVAD(cfg)
+        speech_chunk = np.ones(1600, dtype=np.float32) * 0.05
+
+        # Feed 4 consecutive speech chunks (400ms = hits max duration)
+        completed = None
+        for _ in range(4):
+            seg, _, _ = vad.process_chunk(speech_chunk)
+            if seg is not None:
+                completed = seg
+
+        self.assertIsNotNone(completed)
+        self.assertEqual(vad.state, VADState.IDLE_SILENCE)
+        self.assertFalse(vad.is_speaking)
 
 
 class TestTranscriberValidation(unittest.TestCase):
@@ -405,6 +442,57 @@ class TestSecurityRemediations(unittest.TestCase):
 
         self.assertFalse(pipeline.is_manual_recording)
         self.assertTrue(pipeline._flush_requested)
+
+
+class TestStatesAndClassification(unittest.TestCase):
+    def test_state_enums_and_string_subclassing(self):
+        from core.states import (
+            FindingCategory,
+            OverlayViewState,
+            PipelineMode,
+            StatusLevel,
+            VADState,
+        )
+
+        # Confirm string subclassing maintains zero-overhead comparison
+        self.assertEqual(StatusLevel.OK, "ok")
+        self.assertEqual(StatusLevel.BUSY, "busy")
+        self.assertEqual(StatusLevel.ERROR, "error")
+        self.assertTrue(isinstance(StatusLevel.OK, str))
+
+        self.assertEqual(PipelineMode.MANUAL, "manual")
+        self.assertEqual(PipelineMode.AUTO_VAD, "auto_vad")
+
+        self.assertEqual(FindingCategory.FINDING, "FINDING")
+        self.assertEqual(FindingCategory.NOTE, "NOTE")
+
+        self.assertEqual(OverlayViewState.EXPANDED, "expanded")
+        self.assertEqual(OverlayViewState.COLLAPSED, "collapsed")
+
+        self.assertEqual(VADState.IDLE_SILENCE, "idle_silence")
+
+    def test_classify_debate_finding(self):
+        from core.states import FindingCategory, classify_debate_finding
+
+        # Fallacies should be classified as FINDING
+        self.assertEqual(classify_debate_finding("Straw Man Argument"), FindingCategory.FINDING)
+        self.assertEqual(classify_debate_finding("Ad Hominem"), FindingCategory.FINDING)
+        self.assertEqual(classify_debate_finding("False Dilemma"), FindingCategory.FINDING)
+
+        # Incomplete / non-arguments should be classified as NOTE
+        self.assertEqual(
+            classify_debate_finding("None (Incomplete / Non-Argument)"),
+            FindingCategory.NOTE,
+        )
+        self.assertEqual(
+            classify_debate_finding("None (Valid claim)"),
+            FindingCategory.NOTE,
+        )
+        self.assertEqual(
+            classify_debate_finding("Cannot evaluate: conversational filler"),
+            FindingCategory.NOTE,
+        )
+        self.assertEqual(classify_debate_finding(""), FindingCategory.NOTE)
 
 
 if __name__ == "__main__":
